@@ -6,10 +6,15 @@ import { compareConfirmations, parseConfirmations } from "./auction/confirm.js";
 import { fields, id, object } from "./book/catalog.js";
 import { sha256 } from "./ingress/delimited.js";
 import { EnvelopeReader, pack, type Header } from "./ingress/envelope.js";
+import { SlipReader } from "./ingress/slip.js";
+import { buildRetroReport } from "./retro/report.js";
 import { issue, readEvidence, replay, stable, verify, writeNew, type TapeInput } from "./receipt/release.js";
+
+const retroFlags = ["terms", "tape", "late", "slip", "width", "out", "receipt", "confirmations"] as const;
 
 const commands = {
   pack: ["fixture", "out"],
+  "pack-slip": ["fixture", "out"],
   replay: ["terms", "tape", "width", "out"],
   compare: ["terms", "tape", "widths"],
   issue: ["terms", "tape", "width", "out"],
@@ -17,6 +22,9 @@ const commands = {
   diff: ["terms", "tape", "new-tape", "width"],
   "check-confirmations": ["terms", "tape", "width", "confirmations"],
   inspect: ["terms", "tape", "width", "bid", "dealer"],
+  retro: retroFlags,
+  retrospect: retroFlags,
+  "late-retro": retroFlags,
 } as const;
 
 class Flags {
@@ -30,7 +38,7 @@ class Flags {
         throw new Error("bad option: " + tokens[i]);
       }
       const previous = this.values.get(key) ?? [];
-      if (previous.length && !["tape", "new-tape"].includes(key)) {
+      if (previous.length && !["tape", "new-tape", "late", "slip"].includes(key)) {
         throw new Error("repeated option: " + key);
       }
       previous.push(value);
@@ -53,7 +61,7 @@ class Flags {
   inputs(key = "tape"): TapeInput[] {
     const paths = this.values.get(key) ?? [];
     if (!paths.length) {
-      throw new Error("provide at least one --tape LABEL=PATH");
+      throw new Error("provide at least one --" + key + " LABEL=PATH");
     }
     return paths.map(value => {
       const eq = value.indexOf("=");
@@ -80,9 +88,9 @@ function chunk(text: string): number {
   return Number(text);
 }
 
-function encodeFixture(value: unknown): Buffer {
+function encodeFixture(value: unknown, forcedKind?: "envelope" | "slip"): Buffer {
   const row = object(value, "fixture");
-  fields(row, ["header", "records", "crlf"], "fixture");
+  fields(row, ["header", "records", "crlf", "kind"], "fixture");
   const header = object(row.header, "fixture header");
   fields(header, ["tender", "dealer", "envelope"], "fixture header");
   const converted: Header = {
@@ -94,16 +102,33 @@ function encodeFixture(value: unknown): Buffer {
   if (![true, false, undefined].includes(row.crlf as boolean | undefined)) {
     throw new Error("crlf must be a boolean");
   }
+  const declaredKind = row.kind === undefined ? "envelope" : row.kind;
+  if (declaredKind !== "envelope" && declaredKind !== "slip") {
+    throw new Error("fixture kind must be envelope or slip");
+  }
+  const kind = forcedKind ?? declaredKind;
+  if (forcedKind && row.kind !== undefined && row.kind !== forcedKind) {
+    throw new Error("fixture kind does not match command");
+  }
   if (!Array.isArray(row.records) || row.records.length > 80_000 || !row.records.every(record =>
     Array.isArray(record) && record.every(field => typeof field === "string"))) {
     throw new Error("fixture records must be arrays of strings");
   }
   const buffer = pack(converted, row.records, row.crlf ? "\r\n" : "\n");
-  const verifier = new EnvelopeReader(converted.envelope);
-  verifier.push(buffer);
-  const envelope = verifier.finish();
-  if (!envelope.complete) {
-    throw new Error("invalid fixture: " + envelope.faults[0].code + " " + (envelope.faults[0].message ?? ""));
+  if (kind === "slip") {
+    const verifier = new SlipReader(converted.envelope);
+    verifier.push(buffer);
+    const slip = verifier.finish();
+    if (!slip.complete) {
+      throw new Error("invalid slip fixture: " + slip.faults[0].code + " " + (slip.faults[0].message ?? ""));
+    }
+  } else {
+    const verifier = new EnvelopeReader(converted.envelope);
+    verifier.push(buffer);
+    const envelope = verifier.finish();
+    if (!envelope.complete) {
+      throw new Error("invalid fixture: " + envelope.faults[0].code + " " + (envelope.faults[0].message ?? ""));
+    }
   }
   return buffer;
 }
@@ -112,7 +137,13 @@ export async function run(args: string[]): Promise<{ data: unknown; code: number
   const [raw, ...rest] = args;
   const good = (data: unknown) => ({ data, code: 0 });
   if (raw === undefined || raw === "--help") {
-    return good({ commands, tape: "LABEL=PATH" });
+    return good({
+      commands,
+      tape: "LABEL=PATH",
+      retro: "retro --terms T --tape ORIG=PATH [--tape ...] --late LATE=PATH [--late ...] "
+        + "--slip SLIP=PATH [--slip ...] [--width N] [--out FILE] [--receipt FILE] [--confirmations FILE]",
+      note: "retro is a separate late-envelope review; the original replay/issue receipt is never replaced",
+    });
   }
   if (!Object.hasOwn(commands, raw)) {
     throw new Error("unknown command: " + raw);
@@ -124,7 +155,40 @@ export async function run(args: string[]): Promise<{ data: unknown; code: number
     await writeNew(flags.require("out"), tape);
     return good({ bytes: tape.length });
   }
+  if (command === "pack-slip") {
+    const tape = encodeFixture(await readJson(flags.require("fixture")), "slip");
+    await writeNew(flags.require("out"), tape);
+    return good({ bytes: tape.length });
+  }
   const terms = await readJson(flags.require("terms"));
+  if (command === "retro" || command === "retrospect" || command === "late-retro") {
+    const receiptPath = flags.optional("receipt");
+    const confirmationPath = flags.optional("confirmations");
+    const report = await buildRetroReport({
+      terms,
+      original: flags.inputs("tape"),
+      late: flags.inputs("late"),
+      slips: flags.inputs("slip"),
+      width: chunk(flags.optional("width") ?? "65536"),
+      receipt: receiptPath ? await readJson(receiptPath) : undefined,
+      confirmations: confirmationPath ? await readJson(confirmationPath) : undefined,
+    });
+    const out = flags.optional("out");
+    if (out) {
+      await writeNew(out, JSON.stringify(report, null, 2) + "\n");
+      return good({
+        sha256: report.sha256,
+        out,
+        admitted: report.admission.admittedLabels.length,
+        excluded: report.admission.late.filter(row => row.state === "excluded").length,
+        conflicts: report.admission.conflicts.length,
+        ready: report.retrospectiveRun.ready,
+        netUnits: report.comparison.netUnits,
+        netCredits: report.comparison.netCredits,
+      });
+    }
+    return good(report);
+  }
   const inputs = flags.inputs();
   if (command === "compare") {
     const widths = flags.require("widths").split(",").map(chunk);

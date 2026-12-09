@@ -9,7 +9,7 @@ interface ClearingDifference {
   afterRate: number | null;
 }
 
-interface AwardDifference {
+export interface AwardDifference {
   dealer: string;
   tranche: string;
   bid: string;

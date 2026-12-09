@@ -1,0 +1,35 @@
+export {
+  buildRetroReport,
+  loadRetroTapes,
+  assembleRetroReport,
+  findLateAdmission,
+  RETRO_VERSION,
+  MAX_RETRO_FILES,
+  MAX_RETRO_RECORDS,
+  type RetroOptions,
+  type RetroReport,
+  type LoadedRetroTapes,
+  type OriginalRunSection,
+  type RetroRunSection,
+} from "./report.js";
+export {
+  admitLate,
+  type AdmissionResult,
+  type LateAdmission,
+  type LateState,
+  type ExclusionReason,
+  type SlipClaim,
+  type SlipConflict,
+  type SlipSummary,
+  type QuoteTimeCheck,
+  type DuplicateSlipCopy,
+} from "./admit.js";
+export {
+  buildAttribution,
+  awardKey,
+  type RetroAttribution,
+  type AttributedAwardChange,
+  type LateAttribution,
+  type QuotaMovement,
+  type LateQuotaMovement,
+} from "./attribute.js";

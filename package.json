@@ -7,8 +7,10 @@
   "scripts": {
     "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
     "test": "npm run build && node --test dist/tests/*.test.js",
-    "acceptance": "npm run build && node dist/tests/accept.js",
-    "desk": "node dist/src/cli.js"
+    "acceptance": "npm run build && node dist/tests/accept.js && node dist/tests/retro-accept.js",
+    "accept:retro": "npm run build && node dist/tests/retro-accept.js",
+    "desk": "node dist/src/cli.js",
+    "retro": "node dist/src/cli.js retro"
   },
   "devDependencies": {"@types/node": "22.15.3", "typescript": "5.9.3"}
 }
